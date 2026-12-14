@@ -41,7 +41,7 @@ export async function POST(request: Request) {
       gateway: { retrieveSubscription: (id) => stripe.client.subscriptions.retrieve(id) },
       transaction: dbTransaction,
     });
-    if (result.status !== "ignored") console.info("[stripe webhook]", event.type, event.id, result);
+    if (result.status !== "ignored") console.info(`[stripe webhook] ${event.type} ${event.id} ${JSON.stringify(result)}`);
     return Response.json({ received: true, result: result.status });
   } catch (e) {
     console.error("[stripe webhook] failed", event.type, event.id, e);
