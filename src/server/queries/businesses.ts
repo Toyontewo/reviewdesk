@@ -1,10 +1,9 @@
 import "server-only";
-import { and, asc, count, eq, gte, sql } from "drizzle-orm";
+import { asc, eq, sql } from "drizzle-orm";
 import { cacheLife, cacheTag } from "next/cache";
 import { adminDb } from "@/db/client";
 import { withRls } from "@/db/rls";
 import { businesses, reviews } from "@/db/schema";
-import { startOfUtcMonth } from "@/lib/plans";
 
 export const businessTag = (slug: string) => `business:${slug}`;
 
@@ -25,20 +24,6 @@ export async function listBusinesses(workspaceId: string) {
       .groupBy(businesses.id)
       .orderBy(asc(businesses.createdAt)),
   );
-}
-
-/** Reviews accepted this month (counts toward the Free quota) and how many are locked. */
-export async function getReviewUsage(workspaceId: string) {
-  return withRls(async (tx) => {
-    const [[{ accepted }], [{ locked }]] = await Promise.all([
-      tx
-        .select({ accepted: count() })
-        .from(reviews)
-        .where(and(eq(reviews.workspaceId, workspaceId), gte(reviews.createdAt, startOfUtcMonth()))),
-      tx.execute<{ locked: number }>(sql`select private.locked_review_count(${workspaceId}) as locked`),
-    ]);
-    return { accepted, locked: Number(locked) };
-  });
 }
 
 /**

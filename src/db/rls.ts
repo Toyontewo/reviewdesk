@@ -1,5 +1,6 @@
 import "server-only";
 import { sql } from "drizzle-orm";
+import { io } from "next/cache";
 import { redirect } from "next/navigation";
 import { createClient } from "@/lib/supabase/server";
 import { adminDb, type Tx } from "./client";
@@ -15,8 +16,13 @@ import { adminDb, type Tx } from "./client";
  * Claims come from supabase.auth.getClaims(), which verifies the JWT signature. Decoding the
  * cookie without verifying (as some examples do) would let a forged cookie impersonate anyone.
  * Values are bound as parameters, never string-interpolated into SQL.
+ *
+ * `await io()` first: this is per-user, per-request work, and getClaims() checks token expiry
+ * against the clock. With Partial Prefetching, cookies can resolve during a prerender, so
+ * without io() that clock read happens mid-prerender and Next.js rejects it.
  */
 export async function withRls<T>(fn: (tx: Tx) => Promise<T>): Promise<T> {
+  await io();
   const supabase = await createClient();
   const { data, error } = await supabase.auth.getClaims();
   if (error || !data?.claims?.sub) redirect("/login");

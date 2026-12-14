@@ -206,8 +206,8 @@ async function main() {
     // --- reviews ---------------------------------------------------------------------------
     const [rOpen] = await sql`insert into reviews (workspace_id, business_id, rating, comment)
       values (${wa.id}, ${bizA.id}, 5, 'great') returning id`;
-    await sql`insert into reviews (workspace_id, business_id, rating, comment, locked)
-      values (${wa.id}, ${bizA.id}, 1, 'secret over-quota text', true)`;
+    const [rLocked] = await sql`insert into reviews (workspace_id, business_id, rating, comment, locked)
+      values (${wa.id}, ${bizA.id}, 1, 'secret over-quota text', true) returning id`;
     const [rB] = await sql`insert into reviews (workspace_id, business_id, rating) values (${wb.id}, ${bizB.id}, 3) returning id`;
 
     const aReviews = await as(a, (tx) => tx`select comment from reviews`);
@@ -239,6 +239,45 @@ async function main() {
 
     const anonReviews = await rejects("anon", (tx) => tx`select * from reviews`);
     check("anon can't read reviews", anonReviews?.code === "42501", anonReviews);
+
+    // --- review notes ----------------------------------------------------------------------
+    await sql`insert into workspace_members (workspace_id, user_id, role) values (${wa.id}, ${c.id}, 'member')`;
+    const addNote = (tx: Tx, reviewId: string, ws: string, body: string, authorId?: string) =>
+      authorId
+        ? tx`insert into review_notes (workspace_id, review_id, body, author_id) values (${ws}, ${reviewId}, ${body}, ${authorId}) returning id, author_id`
+        : tx`insert into review_notes (workspace_id, review_id, body) values (${ws}, ${reviewId}, ${body}) returning id, author_id`;
+
+    const [noteA] = await as(a, (tx) => addNote(tx, rOpen.id, wa.id, "owner note"));
+    check("member can add a note; author defaults to themself", noteA?.author_id === a.id, noteA);
+
+    const [noteC] = await as(c, (tx) => addNote(tx, rOpen.id, wa.id, "member note"));
+    const cSees = await as(c, (tx) => tx`select body from review_notes order by created_at`);
+    check("teammates see each other's notes", cSees.length === 2, cSees);
+
+    const spoof = await rejects(c, (tx) => addNote(tx, rOpen.id, wa.id, "pretending to be A", a.id));
+    check("can't post a note as someone else", spoof?.code === "42501", spoof);
+
+    const onLocked = await rejects(a, (tx) => addNote(tx, rLocked.id, wa.id, "peek"));
+    check("can't add a note to a locked review", onLocked?.code === "42501", onLocked);
+
+    const crossNote = await rejects(b, (tx) => addNote(tx, rOpen.id, wa.id, "intrusion"));
+    check("can't add a note in another workspace", crossNote?.code === "42501", crossNote);
+
+    const bSees = await as(b, (tx) => tx`select 1 from review_notes`);
+    check("other workspaces can't read notes", bSees.length === 0);
+
+    const editNote = await rejects(c, (tx) => tx`update review_notes set body = 'edited' where id = ${noteC.id}`);
+    check("notes can't be edited (no UPDATE grant)", editNote?.code === "42501", editNote);
+
+    const cDeletesA = await as(c, (tx) => tx`delete from review_notes where id = ${noteA.id} returning 1`);
+    check("member can't delete someone else's note", cDeletesA.length === 0);
+
+    const cDeletesOwn = await as(c, (tx) => tx`delete from review_notes where id = ${noteC.id} returning 1`);
+    check("member can delete their own note", cDeletesOwn.length === 1);
+
+    const [noteC2] = await as(c, (tx) => addNote(tx, rOpen.id, wa.id, "another member note"));
+    const ownerModerates = await as(a, (tx) => tx`delete from review_notes where id = ${noteC2.id} returning 1`);
+    check("owner can delete any note in their workspace", ownerModerates.length === 1);
   } finally {
     if (workspaceIds.length) await sql`delete from workspaces where id in ${sql(workspaceIds)}`;
     await Promise.all(users.map((u) => admin.auth.admin.deleteUser(u.id)));

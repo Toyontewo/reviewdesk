@@ -253,7 +253,51 @@ export const reviews = pgTable(
   ],
 );
 
+export const reviewNotes = pgTable(
+  "review_notes",
+  {
+    id: uuid("id").primaryKey().defaultRandom(),
+    workspaceId: uuid("workspace_id").notNull(),
+    reviewId: uuid("review_id").notNull(),
+    authorId: uuid("author_id")
+      .notNull()
+      .default(sql`auth.uid()`)
+      .references(() => profiles.id, { onDelete: "cascade" }),
+    body: text("body").notNull(),
+    createdAt,
+  },
+  (t) => [
+    foreignKey({
+      name: "review_notes_review_fk",
+      columns: [t.reviewId, t.workspaceId],
+      foreignColumns: [reviews.id, reviews.workspaceId],
+    }).onDelete("cascade"),
+    index("review_notes_review_created_idx").on(t.reviewId, t.createdAt),
+    check("review_notes_body_len", sql`char_length(${t.body}) between 1 and 2000`),
+    // Internal notes: teammates only. The EXISTS subquery runs under the caller's RLS on
+    // reviews, so a note on a locked (hidden) review can't be read or added either.
+    pgPolicy("review_notes_select_member", {
+      for: "select",
+      to: authenticatedRole,
+      using: sql`${isMember(t.workspaceId)} and exists (select 1 from public.reviews r where r.id = ${t.reviewId})`,
+    }),
+    pgPolicy("review_notes_insert_author", {
+      for: "insert",
+      to: authenticatedRole,
+      withCheck: sql`${isMember(t.workspaceId)} and ${t.authorId} = ${authUid}
+                     and exists (select 1 from public.reviews r where r.id = ${t.reviewId})`,
+    }),
+    // Authors delete their own notes; owners can moderate any. No UPDATE: notes are a log.
+    pgPolicy("review_notes_delete_author_or_owner", {
+      for: "delete",
+      to: authenticatedRole,
+      using: sql`(${t.authorId} = ${authUid} and ${isMember(t.workspaceId)}) or ${isOwner(t.workspaceId)}`,
+    }),
+  ],
+);
+
 export type Workspace = typeof workspaces.$inferSelect;
+export type ReviewNote = typeof reviewNotes.$inferSelect;
 export type Business = typeof businesses.$inferSelect;
 export type Review = typeof reviews.$inferSelect;
 export type ReviewStatus = (typeof reviewStatus.enumValues)[number];
