@@ -20,7 +20,13 @@ if (!DATABASE_URL || !NEXT_PUBLIC_SUPABASE_URL || !SUPABASE_SECRET_KEY) {
   process.exit(1);
 }
 
-const sql = postgres(DATABASE_URL, { prepare: false, max: 1, onnotice: () => {} });
+const sql = postgres(DATABASE_URL, {
+  prepare: false,
+  max: 1,
+  onnotice: () => {},
+  // Fail fast instead of hanging if a check ever blocks.
+  connection: { statement_timeout: 15_000 },
+});
 const admin = createClient(NEXT_PUBLIC_SUPABASE_URL, SUPABASE_SECRET_KEY, {
   auth: { persistSession: false, autoRefreshToken: false },
 });
@@ -170,6 +176,69 @@ async function main() {
     await sql`update workspaces set is_demo = true where id = ${wa.id}`;
     const demoInvite = await rejects(a, (tx) => invite(tx, wa.id, "z@example.com", a.id, hash("demo")));
     check("demo workspace blocks invites", demoInvite?.code === "42501", demoInvite);
+    await sql`update workspaces set is_demo = false where id = ${wa.id}`;
+
+    // --- businesses + plan limit ----------------------------------------------------------
+    const addBiz = (tx: Tx, ws: string, name: string) =>
+      tx`insert into businesses (workspace_id, name, slug)
+         values (${ws}, ${name}, ${`${name.toLowerCase()}-${randomBytes(3).toString("hex")}`}) returning id`;
+
+    const [bizA] = await as(a, (tx) => addBiz(tx, wa.id, "Alpha"));
+    check("member can add a business to own workspace", Boolean(bizA?.id));
+
+    const secondFree = await rejects(a, (tx) => addBiz(tx, wa.id, "Alpha2"));
+    check("Free plan blocks a 2nd business (DB trigger)", secondFree?.message === "business_limit", secondFree);
+
+    const bIntoA = await rejects(b, (tx) => addBiz(tx, wa.id, "Intruder"));
+    check("can't add a business to someone else's workspace", bIntoA?.code === "42501", bIntoA);
+
+    await sql`update workspaces set plan = 'pro' where id = ${wb.id}`;
+    const [bizB] = await as(b, (tx) => addBiz(tx, wb.id, "Bravo"));
+    const [bizB2] = await as(b, (tx) => addBiz(tx, wb.id, "Bravo2"));
+    check("Pro plan allows multiple businesses", Boolean(bizB?.id && bizB2?.id));
+
+    const reslug = await rejects(a, (tx) => tx`update businesses set slug = 'hijack' where id = ${bizA.id}`);
+    check("business slug can't be changed (column grant)", reslug?.code === "42501", reslug);
+
+    const aSeesBBiz = await as(a, (tx) => tx`select 1 from businesses where id = ${bizB.id}`);
+    check("A can't see B's businesses", aSeesBBiz.length === 0);
+
+    // --- reviews ---------------------------------------------------------------------------
+    const [rOpen] = await sql`insert into reviews (workspace_id, business_id, rating, comment)
+      values (${wa.id}, ${bizA.id}, 5, 'great') returning id`;
+    await sql`insert into reviews (workspace_id, business_id, rating, comment, locked)
+      values (${wa.id}, ${bizA.id}, 1, 'secret over-quota text', true)`;
+    const [rB] = await sql`insert into reviews (workspace_id, business_id, rating) values (${wb.id}, ${bizB.id}, 3) returning id`;
+
+    const aReviews = await as(a, (tx) => tx`select comment from reviews`);
+    check("A sees only own, unlocked reviews", aReviews.length === 1 && aReviews[0].comment === "great", aReviews);
+
+    const lockedCount = await as(a, (tx) => tx`select private.locked_review_count(${wa.id}) as n`);
+    check("locked reviews are counted but unreadable", lockedCount[0]?.n === 1, lockedCount);
+
+    const peekB = await as(a, (tx) => tx`select private.locked_review_count(${wb.id}) as n`);
+    check("can't count another workspace's locked reviews", peekB[0]?.n === 0, peekB);
+
+    const triage = await as(a, (tx) => tx`update reviews set status = 'flagged' where id = ${rOpen.id} returning status`);
+    check("member can change review status", triage[0]?.status === "flagged", triage);
+
+    const editRating = await rejects(a, (tx) => tx`update reviews set rating = 5 where id = ${rOpen.id}`);
+    check("review rating/comment can't be edited (column grant)", editRating?.code === "42501", editRating);
+
+    const triageB = await as(a, (tx) => tx`update reviews set status = 'flagged' where id = ${rB.id} returning 1`);
+    check("can't change another workspace's review", triageB.length === 0);
+
+    const fakeReview = await rejects(a, (tx) => tx`insert into reviews (workspace_id, business_id, rating) values (${wa.id}, ${bizA.id}, 5)`);
+    check("signed-in users can't insert reviews directly", fakeReview?.code === "42501", fakeReview);
+
+    // Admin connection (not `as`): the script has a single connection, so nesting would deadlock.
+    const mismatched = await sql`insert into reviews (workspace_id, business_id, rating) values (${wb.id}, ${bizA.id}, 5)`
+      .then(() => null)
+      .catch((e: { code?: string; message?: string }) => ({ code: e.code, message: e.message }));
+    check("composite FK rejects a review filed under the wrong workspace", mismatched?.code === "23503", mismatched);
+
+    const anonReviews = await rejects("anon", (tx) => tx`select * from reviews`);
+    check("anon can't read reviews", anonReviews?.code === "42501", anonReviews);
   } finally {
     if (workspaceIds.length) await sql`delete from workspaces where id in ${sql(workspaceIds)}`;
     await Promise.all(users.map((u) => admin.auth.admin.deleteUser(u.id)));

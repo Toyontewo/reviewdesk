@@ -5,10 +5,13 @@ import { z } from "zod";
 const serverSchema = z.object({
   // Supabase "Transaction pooler" string (port 6543). Used by the app at runtime.
   DATABASE_URL: z.string().startsWith("postgres"),
+  // Random secret for hashing reviewer IPs (rate limiting without storing raw IPs).
+  IP_HASH_SALT: z.string().min(16),
 });
 
 const parsed = serverSchema.safeParse({
   DATABASE_URL: process.env.DATABASE_URL,
+  IP_HASH_SALT: process.env.IP_HASH_SALT,
 });
 
 if (!parsed.success) {

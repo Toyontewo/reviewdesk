@@ -4,8 +4,9 @@ import { Toaster } from "@/components/ui/sonner";
 import { publicEnv } from "@/lib/env";
 import "./globals.css";
 
+// globals.css maps Tailwind's font-sans to --font-sans, so the variable must use that name.
 const geistSans = Geist({
-  variable: "--font-geist-sans",
+  variable: "--font-sans",
   subsets: ["latin"],
 });
 

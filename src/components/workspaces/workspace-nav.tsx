@@ -8,6 +8,7 @@ export function WorkspaceNav({ slug }: { slug: string }) {
   const pathname = usePathname();
   const links = [
     { href: `/w/${slug}/reviews`, label: "Reviews" },
+    { href: `/w/${slug}/businesses`, label: "Businesses" },
     { href: `/w/${slug}/settings/members`, label: "Members" },
   ];
 

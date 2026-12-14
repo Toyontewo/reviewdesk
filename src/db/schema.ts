@@ -1,15 +1,19 @@
 import { sql } from "drizzle-orm";
 import {
+  boolean,
+  check,
+  foreignKey,
   index,
   pgEnum,
   pgPolicy,
   pgTable,
   primaryKey,
+  smallint,
   text,
   timestamp,
+  unique,
   uniqueIndex,
   uuid,
-  boolean,
 } from "drizzle-orm/pg-core";
 import { authenticatedRole, authUid, authUsers } from "drizzle-orm/supabase";
 
@@ -164,5 +168,93 @@ export const invitations = pgTable(
   ],
 );
 
+export const reviewStatus = pgEnum("review_status", ["new", "replied", "flagged"]);
+
+export const businesses = pgTable(
+  "businesses",
+  {
+    id: uuid("id").primaryKey().defaultRandom(),
+    workspaceId: uuid("workspace_id")
+      .notNull()
+      .references(() => workspaces.id, { onDelete: "cascade" }),
+    name: text("name").notNull(),
+    /** Global: it's the public URL /r/[slug]. */
+    slug: text("slug").notNull().unique(),
+    createdAt,
+  },
+  (t) => [
+    index("businesses_workspace_idx").on(t.workspaceId),
+    // Target for the composite FK from reviews (keeps reviews.workspace_id honest).
+    unique("businesses_id_workspace_uniq").on(t.id, t.workspaceId),
+    check("businesses_name_len", sql`char_length(${t.name}) between 1 and 80`),
+    pgPolicy("businesses_select_member", { for: "select", to: authenticatedRole, using: isMember(t.workspaceId) }),
+    // Plan limit (Free = 1 business) is enforced by a trigger, so it holds even under races.
+    pgPolicy("businesses_insert_member", {
+      for: "insert",
+      to: authenticatedRole,
+      withCheck: isMember(t.workspaceId),
+    }),
+    pgPolicy("businesses_update_member", {
+      for: "update",
+      to: authenticatedRole,
+      using: isMember(t.workspaceId),
+      withCheck: isMember(t.workspaceId),
+    }),
+    pgPolicy("businesses_delete_owner", { for: "delete", to: authenticatedRole, using: isOwner(t.workspaceId) }),
+  ],
+);
+
+export const reviews = pgTable(
+  "reviews",
+  {
+    id: uuid("id").primaryKey().defaultRandom(),
+    /** Denormalized from the business so every RLS check is a single indexed lookup. */
+    workspaceId: uuid("workspace_id").notNull(),
+    businessId: uuid("business_id").notNull(),
+    rating: smallint("rating").notNull(),
+    comment: text("comment"),
+    customerName: text("customer_name"),
+    customerEmail: text("customer_email"),
+    status: reviewStatus("status").notNull().default("new"),
+    /** Over the Free plan's monthly quota: stored, but hidden until the workspace upgrades. */
+    locked: boolean("locked").notNull().default(false),
+    /** SHA-256(salt + IP). Used only for rate limiting; the raw IP is never stored. */
+    ipHash: text("ip_hash"),
+    createdAt,
+  },
+  (t) => [
+    foreignKey({
+      name: "reviews_business_fk",
+      columns: [t.businessId, t.workspaceId],
+      foreignColumns: [businesses.id, businesses.workspaceId],
+    }).onDelete("cascade"),
+    unique("reviews_id_workspace_uniq").on(t.id, t.workspaceId),
+    index("reviews_workspace_created_idx").on(t.workspaceId, t.createdAt.desc()),
+    index("reviews_workspace_status_idx").on(t.workspaceId, t.status),
+    index("reviews_business_created_idx").on(t.businessId, t.createdAt.desc()),
+    index("reviews_ip_created_idx").on(t.ipHash, t.createdAt.desc()),
+    check("reviews_rating_range", sql`${t.rating} between 1 and 5`),
+    check("reviews_comment_len", sql`${t.comment} is null or char_length(${t.comment}) <= 2000`),
+    // Locked (over-quota) reviews are invisible, not just hidden in the UI; the dashboard
+    // gets only their count via private.locked_review_count(). Upgrading unlocks them.
+    pgPolicy("reviews_select_member", {
+      for: "select",
+      to: authenticatedRole,
+      using: sql`${isMember(t.workspaceId)} and not ${t.locked}`,
+    }),
+    // Column grant (0004) limits members to changing `status`. Inserts only come from the
+    // public endpoint (server-side, after validation, rate limiting and quota checks).
+    pgPolicy("reviews_update_member", {
+      for: "update",
+      to: authenticatedRole,
+      using: isMember(t.workspaceId),
+      withCheck: isMember(t.workspaceId),
+    }),
+  ],
+);
+
 export type Workspace = typeof workspaces.$inferSelect;
+export type Business = typeof businesses.$inferSelect;
+export type Review = typeof reviews.$inferSelect;
+export type ReviewStatus = (typeof reviewStatus.enumValues)[number];
 export type MemberRole = (typeof memberRole.enumValues)[number];

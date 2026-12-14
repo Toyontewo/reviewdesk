@@ -22,6 +22,27 @@
       "when": 1797256526984,
       "tag": "0002_auth_triggers_and_grants",
       "breakpoints": true
+    },
+    {
+      "idx": 3,
+      "version": "7",
+      "when": 1797267460908,
+      "tag": "0003_businesses_and_reviews",
+      "breakpoints": true
+    },
+    {
+      "idx": 4,
+      "version": "7",
+      "when": 1797267461794,
+      "tag": "0004_business_limit_and_review_grants",
+      "breakpoints": true
+    },
+    {
+      "idx": 5,
+      "version": "7",
+      "when": 1797267911831,
+      "tag": "0005_business_limit_after_membership",
+      "breakpoints": true
     }
   ]
 }
