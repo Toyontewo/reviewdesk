@@ -7,7 +7,11 @@
     "build": "next build",
     "start": "next start",
     "lint": "eslint",
-    "typecheck": "next typegen && tsc --noEmit"
+    "typecheck": "next typegen && tsc --noEmit",
+    "db:generate": "drizzle-kit generate",
+    "db:migrate": "drizzle-kit migrate",
+    "db:studio": "drizzle-kit studio",
+    "db:verify-rls": "tsx scripts/verify-rls.ts"
   },
   "dependencies": {
     "@base-ui/react": "^1.9.0",
@@ -15,9 +19,11 @@
     "@supabase/supabase-js": "^2.120.0",
     "class-variance-authority": "^0.7.1",
     "cn": "^0.5.2",
+    "drizzle-orm": "^0.45.4",
     "lucide-react": "^1.91.0",
     "next": "16.5.1",
     "next-themes": "^0.4.6",
+    "postgres": "^4.3.0",
     "react": "19.3.1",
     "react-dom": "19.3.1",
     "shadcn": "^4.24.1",
@@ -30,9 +36,11 @@
     "@types/node": "^20",
     "@types/react": "^19",
     "@types/react-dom": "^19",
+    "drizzle-kit": "^0.31.11",
     "eslint": "^10",
     "eslint-config-next": "16.5.1",
     "tailwindcss": "4.3.3",
+    "tsx": "^4.23.16",
     "typescript": "^5"
   }
 }

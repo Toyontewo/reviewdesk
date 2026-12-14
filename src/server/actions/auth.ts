@@ -39,13 +39,15 @@ export async function signUp(_prev: ActionState, formData: FormData): Promise<Ac
   };
   if (!parsed.success) return { fieldErrors: fieldErrorsFrom(parsed.error), values };
 
+  // Carry ?next= through email confirmation, so invitees land back on their invite.
+  const next = safeNext(formData.get("next"));
   const supabase = await createClient();
   const { error } = await supabase.auth.signUp({
     email: parsed.data.email,
     password: parsed.data.password,
     options: {
       data: { full_name: parsed.data.fullName },
-      emailRedirectTo: siteUrl("/auth/callback?next=/app"),
+      emailRedirectTo: siteUrl(`/auth/callback?next=${encodeURIComponent(next)}`),
     },
   });
 

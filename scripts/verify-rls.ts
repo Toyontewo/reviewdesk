@@ -1,0 +1,187 @@
+/**
+ * Proves tenant isolation against the real database (RLS + column grants + SQL functions).
+ *
+ *   npm run db:verify-rls
+ *
+ * Creates three throwaway confirmed users (no emails sent), runs each scenario as that user
+ * exactly the way the app does (verified-claims GUC + `authenticated` role inside a
+ * transaction), asserts the result, then deletes everything it created.
+ */
+import { createHash, randomBytes } from "node:crypto";
+import { existsSync } from "node:fs";
+import { createClient } from "@supabase/supabase-js";
+import postgres from "postgres";
+
+if (existsSync(".env.local")) process.loadEnvFile(".env.local");
+
+const { DATABASE_URL, NEXT_PUBLIC_SUPABASE_URL, SUPABASE_SECRET_KEY } = process.env;
+if (!DATABASE_URL || !NEXT_PUBLIC_SUPABASE_URL || !SUPABASE_SECRET_KEY) {
+  console.error("Needs DATABASE_URL, NEXT_PUBLIC_SUPABASE_URL and SUPABASE_SECRET_KEY in .env.local");
+  process.exit(1);
+}
+
+const sql = postgres(DATABASE_URL, { prepare: false, max: 1, onnotice: () => {} });
+const admin = createClient(NEXT_PUBLIC_SUPABASE_URL, SUPABASE_SECRET_KEY, {
+  auth: { persistSession: false, autoRefreshToken: false },
+});
+
+type User = { id: string; email: string };
+type Tx = postgres.TransactionSql;
+
+let failures = 0;
+function check(name: string, ok: boolean, detail?: unknown) {
+  console.log(`${ok ? "PASS" : "FAIL"}  ${name}${ok || detail === undefined ? "" : `  -> ${JSON.stringify(detail)}`}`);
+  if (!ok) failures++;
+}
+
+/** Run `fn` as `user` with RLS enforced, same as src/db/rls.ts. */
+async function as<T>(user: User | "anon", fn: (tx: Tx) => Promise<T>): Promise<T> {
+  return sql.begin(async (tx) => {
+    if (user === "anon") {
+      await tx`select set_config('role', 'anon', true)`;
+    } else {
+      const claims = JSON.stringify({ sub: user.id, email: user.email, role: "authenticated" });
+      await tx`select set_config('request.jwt.claims', ${claims}, true), set_config('role', 'authenticated', true)`;
+    }
+    return fn(tx);
+  }) as Promise<T>;
+}
+
+/** Expect the statement to fail; returns the Postgres error code/message. */
+async function rejects(user: User | "anon", fn: (tx: Tx) => Promise<unknown>) {
+  try {
+    await as(user, fn);
+    return null;
+  } catch (e) {
+    const err = e as { code?: string; message?: string };
+    return { code: err.code, message: err.message };
+  }
+}
+
+const hash = (t: string) => createHash("sha256").update(t).digest("hex");
+
+async function createUser(label: string): Promise<User> {
+  const email = `rls-test-${label}-${randomBytes(4).toString("hex")}@example.com`;
+  const { data, error } = await admin.auth.admin.createUser({
+    email,
+    password: randomBytes(24).toString("base64url"),
+    email_confirm: true,
+    user_metadata: { full_name: `RLS ${label}` },
+  });
+  if (error || !data.user) throw error ?? new Error("createUser failed");
+  return { id: data.user.id, email };
+}
+
+async function main() {
+  const users: User[] = [];
+  const workspaceIds: string[] = [];
+
+  try {
+    const [a, b, c] = await Promise.all([createUser("a"), createUser("b"), createUser("c")]);
+    users.push(a, b, c);
+
+    // --- setup -------------------------------------------------------------------------
+    const [profileCount] = await sql`select count(*)::int as n from profiles where id in ${sql([a.id, b.id, c.id])}`;
+    check("trigger created a profile for each new auth user", profileCount.n === 3, profileCount);
+
+    const slugA = (await as(a, (tx) => tx`select private.create_workspace('Alpha Co', 'alpha-co') as slug`))[0].slug;
+    const slugB = (await as(b, (tx) => tx`select private.create_workspace('Bravo Co', 'bravo-co') as slug`))[0].slug;
+    const [wa] = await sql`select id from workspaces where slug = ${slugA}`;
+    const [wb] = await sql`select id from workspaces where slug = ${slugB}`;
+    workspaceIds.push(wa.id, wb.id);
+    check("create_workspace makes the caller owner", (await sql`select role from workspace_members where workspace_id = ${wa.id} and user_id = ${a.id}`)[0]?.role === "owner");
+
+    // --- read isolation ----------------------------------------------------------------
+    const aSees = await as(a, (tx) => tx`select slug from workspaces where id in ${tx([wa.id, wb.id])}`);
+    check("A sees only their own workspace", aSees.length === 1 && aSees[0].slug === slugA, aSees);
+
+    const aMembersOfB = await as(a, (tx) => tx`select 1 from workspace_members where workspace_id = ${wb.id}`);
+    check("A can't list B's members", aMembersOfB.length === 0, aMembersOfB);
+
+    const aProfileOfB = await as(a, (tx) => tx`select 1 from profiles where id = ${b.id}`);
+    check("A can't read B's profile (no shared workspace)", aProfileOfB.length === 0);
+
+    // --- write isolation ---------------------------------------------------------------
+    const renameB = await as(a, (tx) => tx`update workspaces set name = 'pwned' where id = ${wb.id} returning id`);
+    check("A can't rename B's workspace (0 rows)", renameB.length === 0);
+
+    const selfUpgrade = await rejects(a, (tx) => tx`update workspaces set plan = 'pro' where id = ${wa.id}`);
+    check("owner can't self-upgrade plan (column grant)", selfUpgrade?.code === "42501", selfUpgrade);
+
+    const renameOwn = await as(a, (tx) => tx`update workspaces set name = 'Alpha Inc' where id = ${wa.id} returning name`);
+    check("owner can rename own workspace", renameOwn[0]?.name === "Alpha Inc", renameOwn);
+
+    const directInsert = await rejects(a, (tx) => tx`insert into workspaces (name, slug, owner_id) values ('x', ${"x-" + a.id.slice(0, 6)}, ${a.id})`);
+    check("direct workspace insert is denied (must use create_workspace)", directInsert?.code === "42501", directInsert);
+
+    const truncate = await rejects(a, (tx) => tx`truncate workspaces`);
+    check("TRUNCATE is denied (it would bypass RLS)", truncate?.code === "42501", truncate);
+
+    const anonRead = await rejects("anon", (tx) => tx`select * from workspaces`);
+    check("anon role can't read workspaces", anonRead?.code === "42501", anonRead);
+
+    // --- invites -----------------------------------------------------------------------
+    const token = randomBytes(32).toString("base64url");
+    const invite = (tx: Tx, ws: string, email: string, by: string, tokenHash: string) =>
+      tx`insert into invitations (workspace_id, email, token_hash, invited_by, expires_at)
+         values (${ws}, ${email}, ${tokenHash}, ${by}, now() + interval '7 days')`;
+
+    const bInvitesIntoA = await rejects(b, (tx) => invite(tx, wa.id, "x@example.com", b.id, hash("b")));
+    check("non-member can't create invites in A", bInvitesIntoA?.code === "42501", bInvitesIntoA);
+
+    const aInvitesC = await rejects(a, (tx) => invite(tx, wa.id, c.email, a.id, hash(token)));
+    check("owner A can invite C", aInvitesC === null, aInvitesC);
+
+    const bSeesInvites = await as(b, (tx) => tx`select 1 from invitations where workspace_id = ${wa.id}`);
+    check("B can't see A's invites", bSeesInvites.length === 0);
+
+    const bSteals = await rejects(b, (tx) => tx`select private.accept_invitation(${hash(token)})`);
+    check("B can't accept an invite sent to C", bSteals?.message === "invite_email_mismatch", bSteals);
+
+    const cAccepts = await as(c, (tx) => tx`select private.accept_invitation(${hash(token)}) as slug`);
+    check("C accepts the invite", cAccepts[0]?.slug === slugA, cAccepts);
+
+    const reuse = await rejects(c, (tx) => tx`select private.accept_invitation(${hash(token)})`);
+    check("invite can't be reused", reuse?.message === "invite_invalid", reuse);
+
+    // --- member (non-owner) permissions -------------------------------------------------
+    const cSeesA = await as(c, (tx) => tx`select slug from workspaces where id = ${wa.id}`);
+    check("member C now sees workspace A", cSeesA.length === 1);
+
+    const cProfileOfA = await as(c, (tx) => tx`select 1 from profiles where id = ${a.id}`);
+    check("teammates can read each other's profile", cProfileOfA.length === 1);
+
+    const cInvites = await rejects(c, (tx) => invite(tx, wa.id, "y@example.com", c.id, hash("c")));
+    check("member can't create invites", cInvites?.code === "42501", cInvites);
+
+    const cRemovesA = await as(c, (tx) => tx`delete from workspace_members where workspace_id = ${wa.id} and user_id = ${a.id} returning 1`);
+    check("member can't remove the owner", cRemovesA.length === 0);
+
+    const cRename = await as(c, (tx) => tx`update workspaces set name = 'mine' where id = ${wa.id} returning 1`);
+    check("member can't rename the workspace", cRename.length === 0);
+
+    const aRemovesC = await as(a, (tx) => tx`delete from workspace_members where workspace_id = ${wa.id} and user_id = ${c.id} returning 1`);
+    check("owner can remove a member", aRemovesC.length === 1);
+
+    const cAfter = await as(c, (tx) => tx`select 1 from workspaces where id = ${wa.id}`);
+    check("removed member loses access immediately", cAfter.length === 0);
+
+    // --- demo workspaces ---------------------------------------------------------------
+    await sql`update workspaces set is_demo = true where id = ${wa.id}`;
+    const demoInvite = await rejects(a, (tx) => invite(tx, wa.id, "z@example.com", a.id, hash("demo")));
+    check("demo workspace blocks invites", demoInvite?.code === "42501", demoInvite);
+  } finally {
+    if (workspaceIds.length) await sql`delete from workspaces where id in ${sql(workspaceIds)}`;
+    await Promise.all(users.map((u) => admin.auth.admin.deleteUser(u.id)));
+    await sql.end();
+  }
+
+  console.log(failures === 0 ? "\nAll RLS checks passed." : `\n${failures} check(s) FAILED.`);
+  process.exit(failures === 0 ? 0 : 1);
+}
+
+main().catch(async (e) => {
+  console.error(e);
+  await sql.end({ timeout: 1 });
+  process.exit(1);
+});

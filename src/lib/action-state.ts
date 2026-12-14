@@ -7,6 +7,8 @@ export type ActionState = {
   fieldErrors?: Record<string, string[] | undefined>;
   /** Echo of submitted values so fields survive a failed submit. Never includes passwords. */
   values?: Record<string, string>;
+  /** Extra non-sensitive result data for the UI (e.g. a freshly created invite link). */
+  data?: Record<string, string>;
 };
 
 export const initialActionState: ActionState = {};

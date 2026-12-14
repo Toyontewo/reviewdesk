@@ -7,12 +7,13 @@ import { SubmitButton } from "@/components/forms/submit-button";
 import { initialActionState } from "@/lib/action-state";
 import { signUp } from "@/server/actions/auth";
 
-export function SignupForm() {
+export function SignupForm({ next }: { next?: string }) {
   const [state, action, pending] = useActionState(signUp, initialActionState);
 
   return (
     <form action={action} className="grid gap-4" noValidate>
       <FormAlert state={state} />
+      {next && <input type="hidden" name="next" value={next} />}
       <FormField
         name="fullName"
         label="Your name"
