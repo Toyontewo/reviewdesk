@@ -5,11 +5,13 @@ import { revalidatePath } from "next/cache";
 import { redirect, unstable_rethrow } from "next/navigation";
 import { raisedCode } from "@/db/errors";
 import { withRls } from "@/db/rls";
-import { invitations, profiles, workspaceMembers } from "@/db/schema";
+import { invitations, profiles, workspaceMembers, workspaces } from "@/db/schema";
 import { fieldErrorsFrom, type ActionState } from "@/lib/action-state";
 import { siteUrl } from "@/lib/env";
 import { slugify } from "@/lib/slug";
 import { generateToken, hashToken } from "@/lib/tokens";
+import { sendEmail } from "@/server/email/send";
+import { inviteEmail } from "@/server/email/templates";
 import {
   acceptInviteSchema,
   createWorkspaceSchema,
@@ -59,6 +61,7 @@ export async function createInvite(_prev: ActionState, formData: FormData): Prom
   const { workspaceId, email } = parsed.data;
 
   const token = generateToken();
+  let invite: { workspaceName: string; inviterName: string | null; inviterEmail: string };
 
   try {
     const result = await withRls(async (tx) => {
@@ -88,21 +91,48 @@ export async function createInvite(_prev: ActionState, formData: FormData): Prom
         invitedBy: sql`(select auth.uid())`,
         expiresAt: sql`now() + make_interval(days => ${INVITE_TTL_DAYS})`,
       });
-      return "ok" as const;
+
+      // For the email. Both readable under RLS: own workspace, own profile.
+      const [details] = await tx
+        .select({ workspaceName: workspaces.name, inviterName: profiles.fullName, inviterEmail: profiles.email })
+        .from(workspaces)
+        .innerJoin(profiles, eq(profiles.id, sql`(select auth.uid())`))
+        .where(eq(workspaces.id, workspaceId))
+        .limit(1);
+      if (!details) throw new Error("invite: workspace or inviter not readable");
+      return details;
     });
 
     if (result === "already_member") {
       return { fieldErrors: { email: ["That person is already a member."] }, values };
     }
+    invite = result;
   } catch (e) {
     unstable_rethrow(e);
     return { error: "Only the workspace owner can invite people (and not in the demo).", values };
   }
 
+  const inviteUrl = siteUrl(`/invite/${token}`);
+  // Awaited (not after()): the owner should know whether the email actually went out.
+  // The invite exists either way; the copyable link is the fallback.
+  const sent = await sendEmail({
+    ...inviteEmail({
+      workspaceName: invite.workspaceName,
+      inviterName: invite.inviterName ?? invite.inviterEmail,
+      inviteUrl,
+      expiresInDays: INVITE_TTL_DAYS,
+    }),
+    to: email,
+    replyTo: invite.inviterEmail,
+    tag: "invite",
+  });
+
   revalidatePath("/w/[workspace]/settings/members", "page");
   return {
-    success: `Invite created for ${email}. Share the link below; it works once and expires in ${INVITE_TTL_DAYS} days.`,
-    data: { inviteUrl: siteUrl(`/invite/${token}`) },
+    success: sent.ok
+      ? `Invite emailed to ${email}. You can also share the link below; it works once and expires in ${INVITE_TTL_DAYS} days.`
+      : `Invite created for ${email}, but the email couldn't be sent. Share the link below instead; it works once and expires in ${INVITE_TTL_DAYS} days.`,
+    data: { inviteUrl },
   };
 }
 

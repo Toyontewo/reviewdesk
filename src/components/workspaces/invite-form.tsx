@@ -31,7 +31,7 @@ export function InviteForm({ workspaceId }: { workspaceId: string }) {
           errors={state.fieldErrors?.email}
         />
         <SubmitButton pending={pending} className="sm:mt-6">
-          Create invite
+          Send invite
         </SubmitButton>
       </form>
 

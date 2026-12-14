@@ -2,6 +2,7 @@
 
 import { and, count, eq, gte, sql } from "drizzle-orm";
 import { headers } from "next/headers";
+import { after } from "next/server";
 import { adminDb } from "@/db/client";
 import { businesses, reviews, workspaces } from "@/db/schema";
 import { fieldErrorsFrom, type ActionState } from "@/lib/action-state";
@@ -9,6 +10,7 @@ import { serverEnv } from "@/lib/env.server";
 import { shouldLockReview, startOfUtcMonth } from "@/lib/plans";
 import { clientIp, hashIp, HONEYPOT_FIELD, isRateLimited, RATE_LIMITS } from "@/lib/spam";
 import { submitReviewSchema } from "@/lib/validation/reviews";
+import { notifyNewReview } from "@/server/notifications";
 
 const THANKS = "Thanks! Your review has been sent.";
 
@@ -70,7 +72,7 @@ export async function submitReview(_prev: ActionState, formData: FormData): Prom
         ),
       );
 
-    await tx.insert(reviews).values({
+    const [inserted] = await tx.insert(reviews).values({
       workspaceId: business.workspaceId,
       businessId: business.id,
       rating: input.rating,
@@ -79,8 +81,8 @@ export async function submitReview(_prev: ActionState, formData: FormData): Prom
       customerEmail: input.customerEmail,
       locked: shouldLockReview(ws.plan, accepted),
       ipHash,
-    });
-    return "ok" as const;
+    }).returning({ id: reviews.id });
+    return { reviewId: inserted.id };
   });
 
   if (outcome === "not_found") return { error: "This review link is no longer active.", values };
@@ -88,6 +90,9 @@ export async function submitReview(_prev: ActionState, formData: FormData): Prom
     return { error: "You've sent several reviews in a short time. Please try again later.", values };
   }
 
-  // Phase 6: notify the workspace owner by email (via `after()`, so it never slows this down).
+  // Email the owner after the response is sent: never slows down or fails the submission.
+  after(() =>
+    notifyNewReview(outcome.reviewId).catch((e) => console.error("[notify] new review email failed", e)),
+  );
   return { success: THANKS };
 }
