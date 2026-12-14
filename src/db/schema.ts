@@ -75,6 +75,7 @@ export const workspaces = pgTable(
     stripeSubscriptionId: text("stripe_subscription_id").unique(),
     subscriptionStatus: text("subscription_status"),
     currentPeriodEnd: timestamp("current_period_end", { withTimezone: true }),
+    cancelAtPeriodEnd: boolean("cancel_at_period_end").notNull().default(false),
     isDemo: boolean("is_demo").notNull().default(false),
     createdAt,
   },
@@ -295,6 +296,18 @@ export const reviewNotes = pgTable(
     }),
   ],
 );
+
+/**
+ * Stripe webhook events already processed (idempotency). Stripe delivers at least once and
+ * retries on failure, so the handler records the event id in the same transaction as its
+ * effects: a duplicate delivery finds the id and does nothing. No policies + no grants:
+ * only the server's admin connection touches this table.
+ */
+export const stripeEvents = pgTable("stripe_events", {
+  id: text("id").primaryKey(),
+  type: text("type").notNull(),
+  processedAt: timestamp("processed_at", { withTimezone: true }).notNull().defaultNow(),
+}).enableRLS();
 
 export type Workspace = typeof workspaces.$inferSelect;
 export type ReviewNote = typeof reviewNotes.$inferSelect;

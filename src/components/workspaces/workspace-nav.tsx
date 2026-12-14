@@ -10,6 +10,7 @@ export function WorkspaceNav({ slug }: { slug: string }) {
     { href: `/w/${slug}/reviews`, label: "Reviews" },
     { href: `/w/${slug}/businesses`, label: "Businesses" },
     { href: `/w/${slug}/settings/members`, label: "Members" },
+    { href: `/w/${slug}/settings/billing`, label: "Billing" },
   ];
 
   return (

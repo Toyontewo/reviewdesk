@@ -278,6 +278,19 @@ async function main() {
     const [noteC2] = await as(c, (tx) => addNote(tx, rOpen.id, wa.id, "another member note"));
     const ownerModerates = await as(a, (tx) => tx`delete from review_notes where id = ${noteC2.id} returning 1`);
     check("owner can delete any note in their workspace", ownerModerates.length === 1);
+
+    // --- billing ---------------------------------------------------------------------------
+    const readEvents = await rejects(a, (tx) => tx`select * from stripe_events`);
+    check("stripe_events is not readable by users", readEvents?.code === "42501", readEvents);
+
+    const writeEvent = await rejects(a, (tx) => tx`insert into stripe_events (id, type) values ('evt_fake', 'x')`);
+    check("stripe_events is not writable by users", writeEvent?.code === "42501", writeEvent);
+
+    const setCustomer = await rejects(a, (tx) => tx`update workspaces set stripe_customer_id = 'cus_x' where id = ${wa.id}`);
+    check("owner can't set their Stripe customer id", setCustomer?.code === "42501", setCustomer);
+
+    const setCancel = await rejects(a, (tx) => tx`update workspaces set cancel_at_period_end = true where id = ${wa.id}`);
+    check("owner can't change subscription fields", setCancel?.code === "42501", setCancel);
   } finally {
     if (workspaceIds.length) await sql`delete from workspaces where id in ${sql(workspaceIds)}`;
     await Promise.all(users.map((u) => admin.auth.admin.deleteUser(u.id)));
