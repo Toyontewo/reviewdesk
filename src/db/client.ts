@@ -13,6 +13,9 @@ const client =
     // Supabase's transaction pooler (pgbouncer-style) doesn't support prepared statements.
     prepare: false,
     max: 5,
+    // Serverless instances sit idle between requests; give pooler connections back promptly.
+    idle_timeout: 20,
+    connect_timeout: 10,
   });
 
 if (process.env.NODE_ENV !== "production") globalForDb.pg = client;
