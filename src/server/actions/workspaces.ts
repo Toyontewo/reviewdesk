@@ -9,6 +9,8 @@ import { invitations, profiles, workspaceMembers, workspaces } from "@/db/schema
 import { fieldErrorsFrom, type ActionState } from "@/lib/action-state";
 import { siteUrl } from "@/lib/env";
 import { slugify } from "@/lib/slug";
+import { requireUser } from "@/server/auth";
+import { isDemoEmail } from "@/server/demo/data";
 import { generateToken, hashToken } from "@/lib/tokens";
 import { sendEmail } from "@/server/email/send";
 import { inviteEmail } from "@/server/email/templates";
@@ -31,6 +33,11 @@ export async function createWorkspace(_prev: ActionState, formData: FormData): P
   const parsed = createWorkspaceSchema.safeParse(Object.fromEntries(formData));
   const values = { name: String(formData.get("name") ?? "") };
   if (!parsed.success) return { fieldErrors: fieldErrorsFrom(parsed.error), values };
+
+  // Demo visitors share one account; a workspace of their own could send real invite emails.
+  if (isDemoEmail((await requireUser()).email)) {
+    return { error: "Creating workspaces is disabled in the demo. Sign up to make your own.", values };
+  }
 
   let slug: string;
   try {
@@ -59,6 +66,12 @@ export async function createInvite(_prev: ActionState, formData: FormData): Prom
   const values = { email: String(formData.get("email") ?? "") };
   if (!parsed.success) return { fieldErrors: fieldErrorsFrom(parsed.error), values };
   const { workspaceId, email } = parsed.data;
+
+  // RLS already blocks invites from demo workspaces; this also covers any other workspace
+  // the shared demo account might end up in, so it can never be used to send email.
+  if (isDemoEmail((await requireUser()).email)) {
+    return { error: "Invites are disabled in the demo.", values };
+  }
 
   const token = generateToken();
   let invite: { workspaceName: string; inviterName: string | null; inviterEmail: string };

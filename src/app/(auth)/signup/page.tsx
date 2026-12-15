@@ -6,6 +6,7 @@ import { OrDivider } from "@/components/auth/or-divider";
 import { SignupForm } from "@/components/auth/signup-form";
 import { FormSkeleton } from "@/components/forms/form-skeleton";
 import { Card, CardContent, CardDescription, CardFooter, CardHeader, CardTitle } from "@/components/ui/card";
+import { googleAuthEnabled } from "@/lib/env";
 import { safeNext } from "@/lib/validation/auth";
 
 export const metadata: Metadata = { title: "Create account" };
@@ -36,8 +37,12 @@ async function SignupOptions({ searchParams }: Pick<PageProps<"/signup">, "searc
   const next = safeNext((await searchParams).next);
   return (
     <div className="grid gap-4">
-      <GoogleButton next={next} />
-      <OrDivider />
+      {googleAuthEnabled && (
+        <>
+          <GoogleButton next={next} />
+          <OrDivider />
+        </>
+      )}
       <SignupForm next={next} />
     </div>
   );

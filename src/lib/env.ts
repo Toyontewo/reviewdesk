@@ -28,3 +28,9 @@ export const publicEnv = parsed.data;
 export function siteUrl(path: string) {
   return new URL(path, publicEnv.NEXT_PUBLIC_SITE_URL).toString();
 }
+
+/**
+ * Google sign-in needs the Google provider enabled in Supabase (an OAuth client from Google
+ * Cloud). Until then the button stays hidden instead of leading to a provider error.
+ */
+export const googleAuthEnabled = process.env.NEXT_PUBLIC_GOOGLE_AUTH_ENABLED === "true";

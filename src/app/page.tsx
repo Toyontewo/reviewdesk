@@ -1,5 +1,6 @@
 import Link from "next/link";
 import { Inbox, Link2, ShieldCheck } from "lucide-react";
+import { DemoButton } from "@/components/auth/demo-button";
 import { Logo } from "@/components/brand/logo";
 import { buttonVariants } from "@/components/ui/button";
 
@@ -44,13 +45,14 @@ export default function LandingPage() {
           ReviewDesk gives each of your businesses a review link, collects ratings and comments, and
           puts them in a shared inbox with notes and status tracking.
         </p>
+        <p className="mt-3 text-sm text-muted-foreground">
+          The demo signs you in to a sample workspace in one click. It resets every night.
+        </p>
         <div className="mt-8 flex flex-wrap gap-3">
           <Link href="/signup" className={buttonVariants({ size: "lg" })}>
             Create a free workspace
           </Link>
-          <Link href="/login" className={buttonVariants({ size: "lg", variant: "outline" })}>
-            Try the demo
-          </Link>
+          <DemoButton size="lg" variant="outline" label="Try the live demo" />
         </div>
 
         <ul className="mt-16 grid gap-6 sm:grid-cols-3">

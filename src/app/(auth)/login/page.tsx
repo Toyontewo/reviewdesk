@@ -1,11 +1,13 @@
 import type { Metadata } from "next";
 import Link from "next/link";
 import { Suspense } from "react";
+import { DemoButton } from "@/components/auth/demo-button";
 import { GoogleButton } from "@/components/auth/google-button";
 import { LoginForm } from "@/components/auth/login-form";
 import { OrDivider } from "@/components/auth/or-divider";
 import { FormSkeleton } from "@/components/forms/form-skeleton";
 import { Card, CardContent, CardDescription, CardFooter, CardHeader, CardTitle } from "@/components/ui/card";
+import { googleAuthEnabled } from "@/lib/env";
 import { safeNext } from "@/lib/validation/auth";
 
 export const metadata: Metadata = { title: "Sign in" };
@@ -37,9 +39,15 @@ async function LoginOptions({ searchParams }: Pick<PageProps<"/login">, "searchP
   const next = safeNext((await searchParams).next);
   return (
     <div className="grid gap-4">
-      <GoogleButton next={next} />
-      <OrDivider />
+      {googleAuthEnabled && (
+        <>
+          <GoogleButton next={next} />
+          <OrDivider />
+        </>
+      )}
       <LoginForm next={next} />
+      <OrDivider label="Just looking?" />
+      <DemoButton className="w-full" label="Try the demo workspace" />
     </div>
   );
 }
